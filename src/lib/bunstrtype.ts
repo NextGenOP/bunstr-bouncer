@@ -6,8 +6,8 @@ export interface WSData {
   limit?: number;
   accurate?: boolean;
   saveData?: boolean;
-  id: string;
-  authorized: boolean;
-  pubkey: string;
-  host: string;
+  id?: string;
+  authorized?: boolean;
+  pubkey?: string;
+  host?: string;
 }
