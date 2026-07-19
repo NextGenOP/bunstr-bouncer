@@ -21,25 +21,39 @@ const private_keys: Record<string, string> = decodenpubKeysFromRecord(
   config.private_keys
 );
 
+// Use smol worker for Bun's efficient worker threads
 const worker = new Worker(__dirname + "/bouncer_worker.ts", {
-  name: "Bunster (child)",
+  name: "Bunstr (worker)",
   smol: true,
 });
+
+// Client sessions
+let csess: Record<string, ServerWebSocket<WSData>> = {};
+
+// Statistics
+let stats: Record<string, { raw_rx: number; rx: number; tx: number; f: number }> = {};
+
 worker.onmessage = (event) => {
   const { data } = event;
   switch (data.type) {
     case "toWSClient":
       if (!csess.hasOwnProperty(data.id)) return;
-      csess[data.id].send(data.data);
+      try {
+        csess[data.id].send(data.data);
+      } catch (e) {
+        console.error(`Error sending to client ${data.id}:`, e);
+      }
+      break;
+    case "stat":
+      stats[data.id] = data.data;
       break;
   }
 };
 
-let csess: Record<string, ServerWebSocket<WSData>> = {};
-
 function getLastArray(arr: string | string[] | undefined): string | undefined {
   return typeof arr === "string" ? arr : arr?.[arr.length - 1];
 }
+
 function parseQuerytoArray(
   query: string | string[] | undefined
 ): number[] | undefined {
@@ -50,6 +64,7 @@ function parseQuerytoArray(
 
 const bouncer = {
   handleOpen: (ws: ServerWebSocket<WSData>) => {
+    // Parse query parameters
     ws.data.reject = parseQuerytoArray(ws.data?.query.reject);
     ws.data.accept = parseQuerytoArray(ws.data?.query.accept);
     ws.data.limit = parseInt(getLastArray(ws.data?.query.limit) ?? "");
@@ -57,107 +72,163 @@ const bouncer = {
     ws.data.saveData = ws.data?.query.save === "1" ? true : undefined;
     ws.data.id = Date.now() + Math.random().toString(36);
     ws.data.authorized = true;
+    ws.data.pubkey = "";
 
-    console.log(`${ws.remoteAddress} connected`);
+    console.log(`${ws.remoteAddress} connected [${ws.data.host}]`);
     csess[ws.data.id] = ws;
+
+    // Send client config to worker
     worker.postMessage({
       type: "newclient",
-      data: ws.data.id,
+      id: ws.data.id,
+      config: {
+        acceptKinds: ws.data.accept,
+        rejectKinds: ws.data.reject,
+        forcedLimit: ws.data.limit,
+        accurateMode: ws.data.accurate,
+        saveMode: ws.data.saveData
+      }
     });
+
+    // Check if authentication is required
     if (config.noscraper || authorized_keys?.length) {
       ws.data.authorized = false;
       ws.send(JSON.stringify(["AUTH", ws.data.id]));
-    } else if (Object.keys(private_keys?.length))
+    } else if (Object.keys(private_keys).length) {
+      // If there are private keys, we still need to ask for pubkey for NIP-42
+      ws.data.authorized = false;
       ws.send(JSON.stringify(["AUTH", ws.data.id]));
+    }
   },
+
   handleMessage: (ws: ServerWebSocket<WSData>, message_json: string) => {
     try {
       const message = JSON.parse(message_json);
-      switch (message[0]) {
+      if (!Array.isArray(message)) {
+        throw new Error("Message must be an array");
+      }
+
+      const [type, ...rest] = message;
+
+      switch (type) {
         case "EVENT":
           if (!ws.data.authorized)
             return ws.send(
-              JSON.stringify(["OK", message[1].id, false, "auth: needed"])
+              JSON.stringify(["OK", rest[0]?.id || "", false, "auth-required: authentication is required to perform this action."])
             );
-          if (message[1].kind == 22242)
+          
+          const event = rest[0];
+          
+          // Reject kind 22242 (this is for auth, handled separately)
+          if (event.kind == 22242) {
+            return ws.send(
+              JSON.stringify(["OK", event.id, false, "rejected: kind 22242"])
+            );
+          }
+          
+          // Check blocked publishers
+          if (blocked_publishers?.includes(event.pubkey))
             return ws.send(
               JSON.stringify([
                 "OK",
-                message[1].id,
+                event.id,
                 false,
-                "rejected: kind 22242",
+                "blocked: this event author is blacklisted.",
               ])
             );
-          if (blocked_publishers?.includes(message[1].pubkey))
-            return ws.send(
-              JSON.stringify([
-                "OK",
-                message[1].id,
-                false,
-                "blocked: event author is blacklisted.",
-              ])
-            );
+          
+          // Check allowed publishers
           if (
             allowed_publishers.length &&
-            !allowed_publishers?.includes(message[1].pubkey)
+            !allowed_publishers?.includes(event.pubkey)
           )
             return ws.send(
               JSON.stringify([
                 "OK",
-                message[1]?.id,
+                event?.id,
                 false,
-                "rejected: unauthorized",
+                "rejected: unauthorized publisher",
               ])
             );
-          if (!validateEvent(message[1]))
+          
+          // Validate event
+          if (!validateEvent(event))
             return ws.send(
               JSON.stringify(["NOTICE", "rejected: invalid event"])
             );
-          //
+          
+          // Forward to worker for processing
+          worker.postMessage({
+            type: "event",
+            id: ws.data.id,
+            event: event
+          });
+          
           break;
+
         case "REQ":
           if (!ws.data.authorized)
             return ws.send(
-              JSON.stringify(["OK", message[1].id, false, "auth: needed"])
+              JSON.stringify(["NOTICE", "auth-required: authentication is required"])
             );
-          if (typeof message[1] !== "string")
+          
+          if (typeof rest[0] !== "string")
             return ws.send(
               JSON.stringify(["NOTICE", "error: expected a subID string"])
             );
-          if (typeof message[2] !== "object")
+          
+          if (!Array.isArray(rest[1]))
             return ws.send(
               JSON.stringify([
                 "CLOSED",
-                message[1],
-                "error: expected a filters object",
+                rest[0],
+                "error: expected a filters array",
               ])
             );
-          //
+          
+          // Forward to worker
+          worker.postMessage({
+            type: "req",
+            id: ws.data.id,
+            sid: rest[0],
+            filters: rest[1]
+          });
+          
           break;
+
         case "CLOSE":
           if (!ws.data.authorized) return;
-          if (typeof message[1] !== "string")
+          if (typeof rest[0] !== "string")
             return ws.send(JSON.stringify(["NOTICE", "error: bad request."]));
 
-          //
+          // Forward to worker
+          worker.postMessage({
+            type: "close",
+            id: ws.data.id,
+            sid: rest[0]
+          });
+          
           break;
+
         case "AUTH":
-          if (auth(ws.data.id, message[1], ws)) {
-            ws.data.pubkey = message[1].pubkey;
+          const authEvent = rest[0];
+          if (ws.data.id && authEvent && auth(ws.data.id, authEvent, ws)) {
+            ws.data.pubkey = authEvent.pubkey;
             console.log(
-              `${ws.remoteAddress} is authorized as  ${ws.data.pubkey} ${
-                private_keys[ws.data.pubkey] ? "(admin)" : "(user)"
+              `${ws.remoteAddress} is authorized as ${ws.data.pubkey} ${
+                ws.data.pubkey && private_keys[ws.data.pubkey] ? "(admin)" : "(user)"
               }`
             );
             if (ws.data.authorized) return;
             ws.data.authorized = true;
           }
           break;
+
         default:
           ws.send(
             JSON.stringify([
               "NOTICE",
-              `error: unrecognized command: ${message[0]}`,
+              `error: unrecognized command: ${type}`,
             ])
           );
           break;
@@ -171,14 +242,24 @@ const bouncer = {
       ws.send(errorInvalid);
     }
   },
+
   handleClose: (ws: ServerWebSocket<WSData>, code: number, reason: string) => {
     console.log(`${ws.remoteAddress} disconnected (${code}), ${reason}`);
-    delete csess[ws.data.id];
+    
+    // Notify worker
     worker.postMessage({
       type: "clientclose",
-      data: ws.data.id,
+      id: ws.data.id
     });
+    
+    if (ws.data.id) {
+      delete csess[ws.data.id];
+    }
   },
+
+  getStat: (relayUrl: string) => {
+    return stats[relayUrl] || stats._global || { raw_rx: 0, rx: 0, tx: 0, f: 0 };
+  }
 };
 
 export default bouncer;
