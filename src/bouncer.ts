@@ -268,6 +268,7 @@ const bouncer = {
 						worker.postMessage({
 							type: "auth",
 							id: ws.data.id,
+							pubkey: ws.data.pubkey,
 						});
 					}
 					break;
