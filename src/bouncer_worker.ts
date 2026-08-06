@@ -6,8 +6,10 @@ import {
 	verifyEvent,
 } from "nostr-tools";
 import config from "./config";
+import { eoseThresholdMet } from "./eose";
 import nip42 from "./lib/nip42auth";
 import type { WSData } from "./types";
+import { decodenpubKeysFromRecord } from "./util/decodeKeys";
 
 declare var self: Worker;
 
@@ -51,7 +53,10 @@ const fakeSubRegistry: Map<string, { clientId: string; origSubId: string }> =
 let loadbalancerUpstreamLinks: string[] = [];
 
 // Config from main thread
-let workerConfig = { ...config };
+let workerConfig = {
+	...config,
+	private_keys: decodenpubKeysFromRecord(config.private_keys),
+};
 
 interface ClientSession {
 	id: string;
@@ -59,6 +64,7 @@ interface ClientSession {
 	subs: Record<string, any[]>;
 	events: Record<string, Set<string>>;
 	pendingEOSE: Record<string, Set<string>>;
+	pendingEOSECount: Record<string, number>;
 	pause_subs: Set<string>;
 	fakesubalias: Record<string, string>;
 	subalias: Record<string, string>;
@@ -319,6 +325,20 @@ function schedulePerClientReconnect(clientId: string, url: string): void {
 	conn.reconnectTimeout = timeout;
 }
 
+// Pick the upstream NIP-42 key for a client. Per-client mode looks up the
+// client's pubkey in private_keys (falling back to the first key); global
+// mode always uses the first key.
+function getUpstreamKey(clientId?: string): string | undefined {
+	const keys = workerConfig.private_keys || {};
+	const first = Object.values(keys)[0];
+	if (!first) return undefined;
+	if (workerConfig.connection_model === "per_client" && clientId) {
+		const pubkey = csess[clientId]?.pubkey;
+		if (pubkey && keys[pubkey]) return keys[pubkey];
+	}
+	return first;
+}
+
 // Handle messages from upstream relays
 function handleRelayMessage(
 	relayUrl: string,
@@ -342,7 +362,7 @@ function handleRelayMessage(
 			case "AUTH":
 				// NIP-42: upstream relay demands auth → answer with the bouncer's identity key.
 				if (typeof rest[0] === "string") {
-					const nsec = Object.values(workerConfig.private_keys || {})[0];
+					const nsec = getUpstreamKey(clientId);
 					const pool = clientId ? perClientRelayPool.get(clientId) : relayPool;
 					const conn = pool?.get(relayUrl);
 					if (nsec && conn) nip42(conn.ws, nsec, rest[0]);
@@ -475,6 +495,25 @@ function handleRelayEvent(
 		data: JSON.stringify(["EVENT", origSubId, event]),
 	});
 
+	// Safety valve: too many events before EOSE threshold met
+	if (
+		session.pendingEOSE[origSubId] &&
+		workerConfig.eose_event_limit > 0 &&
+		session.events[origSubId].size >= workerConfig.eose_event_limit
+	) {
+		console.log(
+			`[EOSE] EVENT LIMIT reached for ${origSubId}, sending EOSE early`,
+		);
+		self.postMessage({
+			type: "toWSClient",
+			id: clientId,
+			data: JSON.stringify(["EOSE", origSubId]),
+		});
+		delete session.pendingEOSE[origSubId];
+		delete session.pendingEOSECount[origSubId];
+		return;
+	}
+
 	// Handle limit check
 	const limit = getFilterLimit(mergedFilter);
 	if (limit !== Infinity && session.events[origSubId].size >= limit) {
@@ -492,6 +531,7 @@ function handleRelayEvent(
 			session.pause_subs.add(origSubId);
 		} else {
 			delete session.pendingEOSE[origSubId];
+			delete session.pendingEOSECount[origSubId];
 		}
 	}
 }
@@ -508,12 +548,20 @@ function handleRelayEOSE(relayUrl: string, fakedSubId: string): void {
 	const pendingSet = session.pendingEOSE[origSubId];
 	if (pendingSet && pendingSet.has(relayUrl)) {
 		pendingSet.delete(relayUrl);
+		session.pendingEOSECount[origSubId] =
+			(session.pendingEOSECount[origSubId] || 0) + 1;
 
 		console.log(
 			`[EOSE] MATCH! client=${clientId}, sub=${origSubId}, remaining pending relays count=${pendingSet.size}`,
 		);
 
-		if (workerConfig.max_eose_score === 0 || pendingSet.size === 0) {
+		const thresholdMet = eoseThresholdMet(
+			workerConfig.max_eose_score,
+			pendingSet.size,
+			session.pendingEOSECount[origSubId],
+		);
+
+		if (thresholdMet) {
 			if (session.pause_subs.has(origSubId)) {
 				session.pause_subs.delete(origSubId);
 			} else {
@@ -524,6 +572,7 @@ function handleRelayEOSE(relayUrl: string, fakedSubId: string): void {
 				});
 			}
 			delete session.pendingEOSE[origSubId];
+			delete session.pendingEOSECount[origSubId];
 		}
 	}
 }
@@ -605,6 +654,7 @@ self.onmessage = (event) => {
 		case "auth":
 			if (csess[data.id]) {
 				csess[data.id].authorized = true;
+				if (data.pubkey) csess[data.id].pubkey = data.pubkey;
 			}
 			break;
 		case "getStat":
@@ -612,6 +662,11 @@ self.onmessage = (event) => {
 			break;
 		case "config":
 			workerConfig = { ...workerConfig, ...data.config };
+			if (data.config.private_keys) {
+				workerConfig.private_keys = decodenpubKeysFromRecord(
+					data.config.private_keys,
+				);
+			}
 			break;
 	}
 };
@@ -624,6 +679,7 @@ function handleNewClient(clientId: string, clientConfig?: any): void {
 		subs: {},
 		events: {},
 		pendingEOSE: {},
+		pendingEOSECount: {},
 		pause_subs: new Set(),
 		fakesubalias: {},
 		subalias: {},
@@ -743,6 +799,7 @@ function handleClientREQ(
 		delete session.subs[origID];
 		delete session.events[origID];
 		delete session.pendingEOSE[origID];
+		delete session.pendingEOSECount[origID];
 		session.pause_subs.delete(origID);
 		delete session.fakesubalias[origID];
 		delete session.subalias[faked];
@@ -823,6 +880,7 @@ function handleClientREQ(
 		}
 	}
 	session.pendingEOSE[origID] = connectedRelays;
+	session.pendingEOSECount[origID] = 0;
 
 	// Send REQ to all connected relays
 	const message = ["REQ", faked, ...processedFilters];
@@ -839,6 +897,7 @@ function handleClientREQ(
 			data: JSON.stringify(["EOSE", origID]),
 		});
 		delete session.pendingEOSE[origID];
+		delete session.pendingEOSECount[origID];
 	} else if (connectedRelays.size === 0) {
 		self.postMessage({
 			type: "toWSClient",
@@ -846,6 +905,7 @@ function handleClientREQ(
 			data: JSON.stringify(["EOSE", origID]),
 		});
 		delete session.pendingEOSE[origID];
+		delete session.pendingEOSECount[origID];
 	}
 }
 
@@ -866,6 +926,7 @@ function handleClientCLOSE(clientId: string, subId: string): void {
 	delete session.subs[origID];
 	delete session.events[origID];
 	delete session.pendingEOSE[origID];
+	delete session.pendingEOSECount[origID];
 	session.pause_subs.delete(origID);
 	delete session.fakesubalias[origID];
 	delete session.subalias[faked];

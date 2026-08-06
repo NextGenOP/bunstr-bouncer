@@ -75,8 +75,10 @@ export interface Config {
 	wait_eose: boolean;
 	/** Pause subscription streaming on rate limits */
 	pause_on_limit: boolean;
-	/** Score threshold for EOSE scoring */
+	/** Percentage of relays (0-100) that must respond before EOSE is sent. 0 means wait for all relays. */
 	max_eose_score: number;
+	/** Max events received before sending EOSE early (safety valve when slow relays hold back threshold) */
+	eose_event_limit: number;
 
 	// --------------------------------------------------------------------------
 	// 4. Access Control & Security
@@ -143,10 +145,9 @@ const defaultConfig: Config = {
 		"wss://nostr.oxtr.dev",
 		"wss://nostr.mom",
 		"wss://relay.nostr.wirednet.jp",
-    "wss://search.nos.today",
-    "wss://search.nostrarchives.com",
-    "wss://relay.nostr.band"
-
+		"wss://search.nos.today",
+		"wss://search.nostrarchives.com",
+		"wss://relay.nostr.band",
 	],
 	cache_relays: [],
 	loadbalancer: [],
@@ -163,6 +164,7 @@ const defaultConfig: Config = {
 	wait_eose: true,
 	pause_on_limit: false,
 	max_eose_score: 0,
+	eose_event_limit: 500,
 
 	// 4. Access Control & Security
 	noscraper: false,
