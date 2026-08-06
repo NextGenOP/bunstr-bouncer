@@ -130,6 +130,7 @@ const defaultConfig: Config = {
 
 	// 2. Upstream Relays & Load Balancing
 	relays: [
+		"wss://relay.mostr.pub",
 		"wss://purplepag.es",
 		"wss://nostr.bitcoiner.social",
 		"wss://no.str.cr",
@@ -142,6 +143,10 @@ const defaultConfig: Config = {
 		"wss://nostr.oxtr.dev",
 		"wss://nostr.mom",
 		"wss://relay.nostr.wirednet.jp",
+    "wss://search.nos.today",
+    "wss://search.nostrarchives.com",
+    "wss://relay.nostr.band"
+
 	],
 	cache_relays: [],
 	loadbalancer: [],
