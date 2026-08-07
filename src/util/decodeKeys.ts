@@ -6,9 +6,9 @@ import { nip19 } from "nostr-tools";
  * @returns {string[]} Decoded public keys
  */
 export function decodenpubKeysFromArray(keys: string[]): string[] {
-  return keys?.map((key) =>
-    key.startsWith("npub") ? decodenpubKey(key) : key
-  );
+	return keys?.map((key) =>
+		key.startsWith("npub") ? decodenpubKey(key) : key,
+	);
 }
 /**
  * Decodes nostr public keys from a record of strings
@@ -18,22 +18,24 @@ export function decodenpubKeysFromArray(keys: string[]): string[] {
  */
 
 export function decodenpubKeysFromRecord(
-  dict: Record<string, string>
+	dict: Record<string, string>,
 ): Record<string, string> {
-  return Object.keys(dict)
-    .map((key) => (key.startsWith("npub") ? decodenpubKey(key) : key))
-    .reduce((obj: Record<string, string>, key) => {
-      obj[key] = obj[key];
-      return obj;
-    }, {});
+	const result: Record<string, string> = {};
+	for (const key in dict) {
+		const decodedKey = key.startsWith("npub") ? decodenpubKey(key) : key;
+		result[decodedKey] = dict[key].startsWith("nsec")
+			? decodensecKey(dict[key])
+			: dict[key];
+	}
+	return result;
 }
 /**
  * Decode nostr private key from string
  * @param {string} nsec
- * @returns {Uint8Array}
+ * @returns {string}
  */
-export function decodensecKey(nsec: string): Uint8Array {
-  return nip19.decode(nsec).data as Uint8Array;
+export function decodensecKey(nsec: string): string {
+	return nip19.decode(nsec).data as string;
 }
 /**
  * Decode nostr public key from string
@@ -41,5 +43,5 @@ export function decodensecKey(nsec: string): Uint8Array {
  * @returns {string}
  */
 export function decodenpubKey(npub: string): string {
-  return nip19.decode(npub).data as string;
+	return nip19.decode(npub).data as string;
 }

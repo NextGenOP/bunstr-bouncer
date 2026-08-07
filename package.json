@@ -1,22 +1,29 @@
 {
   "name": "bunstr",
-  "version": "0.1",
+  "version": "1.0.0",
   "author": "NextGenOP",
   "repository": {
     "type": "git",
     "url": "git+ssh://git@github.com/NextGenOP/bunstr-bouncer.git"
   },
-  "main": "index.js",
+  "main": "src/bunstr.ts",
+  "scripts": {
+    "start": "bun run src/bunstr.ts",
+    "start:config": "bun run bostr_cli.ts start src/config.ts",
+    "makeconf": "bun run bostr_cli.ts makeconf",
+    "checkconf": "bun run bostr_cli.ts checkconf",
+    "hexconverter": "bun run bostr_cli.ts hexconverter"
+  },
   "dependencies": {
     "nostr-tools": "^2.5.2"
   },
   "bin": {
-    "bostr": "bostr_cli.js"
+    "bostr": "bostr_cli.ts"
   },
   "bugs": {
     "url": "https://github.com/NextGenOP/bunstr-bouncer/issues"
   },
-  "description": "A fast Nostr bouncer written in Bun. ",
+  "description": "A fast Nostr bouncer written in Bun.",
   "engines": {
     "bun": ">=1"
   },
@@ -29,6 +36,8 @@
   ],
   "license": "GNU AGPL v3",
   "devDependencies": {
-    "@types/bun": "^1.1.2"
+    "@biomejs/biome": "2.5.6",
+    "@types/bun": "^1.3.14",
+    "typescript": "^7.0.2"
   }
 }
