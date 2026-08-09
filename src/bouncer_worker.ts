@@ -1,3 +1,4 @@
+import { LRUCache } from "lru-cache";
 import {
 	getFilterLimit,
 	matchFilters,
@@ -58,11 +59,18 @@ let workerConfig = {
 	private_keys: decodenpubKeysFromRecord(config.private_keys),
 };
 
+// Bounded dedup cache per subscription
+function newEventCache(): LRUCache<string, boolean> {
+	return new LRUCache<string, boolean>({
+		max: workerConfig.max_known_events || Number.MAX_SAFE_INTEGER, // 0/undefined = unbounded
+	});
+}
+
 interface ClientSession {
 	id: string;
 	ws: any;
 	subs: Record<string, any[]>;
-	events: Record<string, Set<string>>;
+	events: Record<string, LRUCache<string, boolean>>;
 	pendingEOSE: Record<string, Set<string>>;
 	pendingEOSECount: Record<string, number>;
 	pause_subs: Set<string>;
@@ -472,18 +480,9 @@ function handleRelayEvent(
 
 	// Add to known events
 	if (!session.events[origSubId]) {
-		session.events[origSubId] = new Set();
+		session.events[origSubId] = newEventCache();
 	}
-	session.events[origSubId].add(event.id);
-
-	// Check max_known_events limit
-	if (
-		workerConfig.max_known_events &&
-		session.events[origSubId].size > workerConfig.max_known_events
-	) {
-		const first = session.events[origSubId].values().next().value;
-		if (first) session.events[origSubId].delete(first);
-	}
+	session.events[origSubId].set(event.id, true);
 
 	stats._global.rx++;
 	stats[relayUrl].rx++;
@@ -860,7 +859,7 @@ function handleClientREQ(
 
 	// Store subscription
 	session.subs[origID] = processedFilters;
-	session.events[origID] = new Set();
+	session.events[origID] = newEventCache();
 	session.pause_subs.delete(origID);
 	session.subalias[faked] = origID;
 	session.fakesubalias[origID] = faked;
