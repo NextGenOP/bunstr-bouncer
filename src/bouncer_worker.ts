@@ -10,6 +10,7 @@ import { eoseThresholdMet } from "./eose";
 import nip42 from "./lib/nip42auth";
 import type { WSData } from "./types";
 import { decodenpubKeysFromRecord } from "./util/decodeKeys";
+import { LRUCache } from "./util/lru_cache";
 
 declare var self: Worker;
 
@@ -472,17 +473,10 @@ function handleRelayEvent(
 
 	// Add to known events
 	if (!session.events[origSubId]) {
-		session.events[origSubId] = new Set();
+		session.events[origSubId] = new LRUCache<string>(workerConfig.max_known_events);
 	}
 	session.events[origSubId].add(event.id);
 
-	// Check max_known_events limit
-	if (
-		workerConfig.max_known_events &&
-		session.events[origSubId].size > workerConfig.max_known_events
-	) {
-		const first = session.events[origSubId].values().next().value;
-		if (first) session.events[origSubId].delete(first);
 	}
 
 	stats._global.rx++;
@@ -860,7 +854,7 @@ function handleClientREQ(
 
 	// Store subscription
 	session.subs[origID] = processedFilters;
-	session.events[origID] = new Set();
+	session.events[origID] = new LRUCache<string>(workerConfig.max_known_events);
 	session.pause_subs.delete(origID);
 	session.subalias[faked] = origID;
 	session.fakesubalias[origID] = faked;
