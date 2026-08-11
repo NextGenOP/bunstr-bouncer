@@ -1,11 +1,47 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.5.6/schema.json",
+
   "formatter": {
-    "enabled": true
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineEnding": "lf",
+    "lineWidth": 100,
+    "attributePosition": "auto",
+    "formatWithErrors": true
   },
+
   "linter": {
-    "enabled": true
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+
+      "correctness": {
+        "noUnusedVariables": "error",
+        "noUnusedImports": "error",
+        "useExhaustiveDependencies": "warn"
+      },
+
+      "suspicious": {
+        "noExplicitAny": "warn",
+        "noShadowRestrictedNames": "error",
+        "noMisleadingCharacterClass": "error"
+      },
+
+      "style": {
+        "noNonNullAssertion": "warn",
+        "useConst": "error",
+        "useImportType": "error",
+        "useNodejsImportProtocol": "error"
+      },
+
+      "complexity": {
+        "noForEach": "off",
+        "noStaticOnlyClass": "error"
+      }
+    }
   },
+
   "assist": {
     "enabled": true,
     "actions": {
@@ -17,6 +53,16 @@
           }
         }
       }
+    }
+  },
+
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "double",
+      "jsxQuoteStyle": "double",
+      "trailingCommas": "all",
+      "semicolons": "always",
+      "arrowParentheses": "always"
     }
   }
 }
