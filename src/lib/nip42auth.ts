@@ -7,7 +7,7 @@ function nip42(relay: WebSocket, nsec: string, challenge: string) {
   if (nsec.startsWith("nsec")) {
     const decoded = nip19.decode(nsec);
     if (decoded.type !== "nsec") return;
-    privkey = decoded.data as Uint8Array;
+    privkey = decoded.data;
   } else {
     privkey = new Uint8Array(Buffer.from(nsec, "hex"));
   }

@@ -2,7 +2,7 @@ import type { ServerWebSocket } from "bun";
 
 import { validateEvent } from "nostr-tools";
 import config from "./config";
-import type { WSData } from "./types";
+import type { RelayStat, WorkerToMainMessage, WSData } from "./types";
 import auth from "./util/auth";
 import { decodenpubKeysFromArray, decodenpubKeysFromRecord } from "./util/decodeKeys";
 
@@ -21,10 +21,10 @@ const worker = new Worker(__dirname + "/bouncer_worker.ts", {
 const csess: Record<string, ServerWebSocket<WSData>> = {};
 
 // Statistics
-const stats: Record<string, { raw_rx: number; rx: number; tx: number; f: number }> = {};
+const stats: Record<string, RelayStat> = {};
 
 worker.onmessage = (event) => {
-  const { data } = event;
+  const data = event.data as WorkerToMainMessage;
   switch (data.type) {
     case "toWSClient":
       if (!Object.hasOwn(csess, data.id)) return;
@@ -245,8 +245,10 @@ const bouncer = {
   },
 
   getStat: (relayUrl: string) => {
-    return stats[relayUrl] || stats._global || { raw_rx: 0, rx: 0, tx: 0, f: 0 };
+    return stats[relayUrl] || stats._global || ({ raw_rx: 0, rx: 0, tx: 0, f: 0 } as RelayStat);
   },
+
+  getClientCount: (): number => Object.keys(csess).length,
 };
 
 export default bouncer;

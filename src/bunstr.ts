@@ -127,7 +127,7 @@ const server = Bun.serve({
         info += "  No relays configured.\n";
       }
 
-      info += `\nI have ${Object.keys((bouncer as any).csess || {}).length} clients currently connected to this bouncer.\n`;
+      info += `\nI have ${bouncer.getClientCount()} clients currently connected to this bouncer.\n`;
       info += `Upstream Connection Model: ${config.connection_model || "global"}\n`;
       info += `\nAll bouncer activities in total:\n`;
       info += `  - raw_rx: ${globalStat.raw_rx}\n`;

@@ -29,7 +29,9 @@ export function decodenpubKeysFromRecord(dict: Record<string, string>): Record<s
  * @returns {string}
  */
 export function decodensecKey(nsec: string): string {
-  return nip19.decode(nsec).data as string;
+  const decoded = nip19.decode(nsec);
+  if (decoded.type !== "nsec") throw new Error(`Expected nsec, got ${decoded.type}`);
+  return Buffer.from(decoded.data).toString("hex");
 }
 /**
  * Decode nostr public key from string
@@ -37,5 +39,7 @@ export function decodensecKey(nsec: string): string {
  * @returns {string}
  */
 export function decodenpubKey(npub: string): string {
-  return nip19.decode(npub).data as string;
+  const decoded = nip19.decode(npub);
+  if (decoded.type !== "npub") throw new Error(`Expected npub, got ${decoded.type}`);
+  return decoded.data;
 }

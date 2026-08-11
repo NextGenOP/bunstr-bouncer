@@ -1,3 +1,5 @@
+import type { MessageEvent } from "bun";
+
 import { LRUCache } from "lru-cache";
 import {
   type Event,
@@ -11,6 +13,8 @@ import {
 import config from "./config";
 import { eoseThresholdMet } from "./eose";
 import nip42 from "./lib/nip42auth";
+import type { ClientConfig, MainToWorkerMessage, RelayStat } from "./types";
+import { EMPTY_STAT } from "./types";
 import { decodenpubKeysFromRecord } from "./util/decodeKeys";
 
 declare var self: Worker;
@@ -22,7 +26,7 @@ const csess: Record<string, ClientSession> = {};
 const userRelays: Record<string, Set<WebSocket>> = {};
 
 // Statistics
-const stats: Record<string, { raw_rx: number; rx: number; tx: number; f: number }> = {
+const stats: Record<string, RelayStat> = {
   _global: { raw_rx: 0, rx: 0, tx: 0, f: 0 },
 };
 
@@ -56,15 +60,6 @@ function newEventCache(): LRUCache<string, boolean> {
   return new LRUCache<string, boolean>({
     max: workerConfig.max_known_events || Number.MAX_SAFE_INTEGER, // 0/undefined = unbounded
   });
-}
-
-interface ClientConfig {
-  acceptKinds?: number[];
-  rejectKinds?: number[];
-  forcedLimit?: number;
-  accurateMode?: boolean;
-  saveMode?: boolean;
-  authorized?: boolean;
 }
 
 interface ClientSession {
@@ -369,12 +364,12 @@ function handleRelayMessage(relayUrl: string, message: string, clientId?: string
           console.log(`Relay ${relayUrl} notice:`, rest[0]);
         }
         stats._global.f++;
-        if (!stats[relayUrl]) stats[relayUrl] = { raw_rx: 0, rx: 0, tx: 0, f: 0 };
+        if (!stats[relayUrl]) stats[relayUrl] = { ...EMPTY_STAT };
         stats[relayUrl].f++;
         break;
       case "OK":
         if (typeof rest[0] === "string" && typeof rest[1] === "boolean") {
-          if (!stats[relayUrl]) stats[relayUrl] = { raw_rx: 0, rx: 0, tx: 0, f: 0 };
+          if (!stats[relayUrl]) stats[relayUrl] = { ...EMPTY_STAT };
           if (rest[1]) {
             stats._global.tx++;
             stats[relayUrl].tx++;
@@ -388,7 +383,7 @@ function handleRelayMessage(relayUrl: string, message: string, clientId?: string
         if (typeof rest[0] === "string" && typeof rest[1] === "string") {
           if (rest[1].length) {
             stats._global.f++;
-            if (!stats[relayUrl]) stats[relayUrl] = { raw_rx: 0, rx: 0, tx: 0, f: 0 };
+            if (!stats[relayUrl]) stats[relayUrl] = { ...EMPTY_STAT };
             stats[relayUrl].f++;
           }
         }
@@ -402,7 +397,7 @@ function handleRelayMessage(relayUrl: string, message: string, clientId?: string
 // Handle EVENT from relay
 function handleRelayEvent(relayUrl: string, fakedSubId: string, event: Event): void {
   stats._global.raw_rx++;
-  if (!stats[relayUrl]) stats[relayUrl] = { raw_rx: 0, rx: 0, tx: 0, f: 0 };
+  if (!stats[relayUrl]) stats[relayUrl] = { ...EMPTY_STAT };
   stats[relayUrl].raw_rx++;
 
   // Validate event
@@ -581,8 +576,8 @@ function broadcastToClientRelays(clientId: string, message: NostrMessage): void 
 }
 
 // Handle messages from main thread
-self.onmessage = (event) => {
-  const { data } = event;
+self.onmessage = (event: MessageEvent<MainToWorkerMessage>) => {
+  const data = event.data;
 
   switch (data.type) {
     case "newclient":
