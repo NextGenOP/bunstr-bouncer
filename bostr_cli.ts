@@ -37,6 +37,8 @@ async function checkConfig(configPath: string): Promise<void> {
   }
 
   try {
+    // Config files are TypeScript modules and execute arbitrary code on import.
+    // Only load config files you wrote or fully trust.
     const configModule = await import(configPath);
     const currentConf = Object.keys(configModule.default || configModule);
 
@@ -50,9 +52,7 @@ async function checkConfig(configPath: string): Promise<void> {
       console.log(`Unknown Fields:\n- ${unknown.join("\n- ")}`);
     }
     if (missing.length) {
-      console.log(`Missing Fields:\n- ${missing.join("\n- ")}`);
-      console.log("\nPlease check your config and try again.");
-      process.exit(1);
+      console.log(`Missing Fields (defaults will be used):\n- ${missing.join("\n- ")}`);
     }
   } catch (err) {
     console.error("Error checking config:", err);

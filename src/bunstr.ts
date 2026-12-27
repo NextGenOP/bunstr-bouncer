@@ -5,13 +5,13 @@ import pkg from "../package.json";
 import bouncer from "./bouncer";
 import config from "./config";
 import type { WSData } from "./types";
+import { fetchLoadBalancerRelays, getClientIP, getServerAddr } from "./util/security";
 
 const version = pkg.version;
 
 const useSSL = config.https?.privKey && config.https?.certificate;
 const favicon = config.favicon ? Bun.file(config.favicon) : null;
 const blockedIP = new Set(config.blocked_hosts);
-const wsUrlRegex = /(?:^- )(wss?:\/\/[^\s]+)/gm;
 
 let fetchedInfo: string = "";
 const relayList: Set<string> = new Set();
@@ -34,21 +34,12 @@ async function initRelayList() {
     });
     fetchedInfo += "\n";
 
-    for (const loadbalancerUrl of config.loadbalancer) {
-      try {
-        const res = await fetch(loadbalancerUrl.replace(/^ws/, "http"), {
-          headers: {
-            "User-Agent": config.user_agent || "bunstr-bouncer/1.0",
-          },
-        });
-        const resText = await res.text();
-        const matches = [...resText.matchAll(wsUrlRegex)];
-        matches.forEach((m) => {
-          relayList.add(m[1]);
-        });
-      } catch (err) {
-        console.error(`Error fetching relays from ${loadbalancerUrl}: ${err}`);
-      }
+    const lbRelays = await fetchLoadBalancerRelays(config.loadbalancer, {
+      userAgent: config.user_agent || "bunstr-bouncer/1.0",
+      allowLocalRelays: config.allow_local_relays,
+    });
+    for (const relayUrl of lbRelays) {
+      relayList.add(relayUrl);
     }
 
     if (relayList.size) {
@@ -71,19 +62,14 @@ const server = Bun.serve({
   port: config.port,
   fetch(req, server): Response | Promise<Response> | undefined {
     const url = new URL(req.url);
-    const ip =
-      req.headers.get("x-forwarded-for")?.split(",")[0] ||
-      req.headers.get("x-real-ip") ||
-      server.requestIP(req)?.address ||
-      "";
-    const hostHeader = req.headers.get("host") || req.headers.get("x-forwarded-host") || url.host;
-    const serverAddr: string = `${
-      req.headers.get("x-forwarded-proto")?.replace(/http/i, "ws") ??
-      url.protocol.replace(/http/i, "ws").slice(0, -1)
-    }://${hostHeader}`;
+    const remoteIP = server.requestIP(req)?.address || "";
+    const ip = getClientIP(req, remoteIP, config.trust_proxy);
+    const serverAddr = getServerAddr(req, url, config.trust_proxy);
 
     // Log request
-    console.log(`${ip} - ${req.method} ${req.url} [${req.headers.get("user-agent") || ""}]`);
+    if (config.log_client_ips) {
+      console.log(`${ip} - ${req.method} ${req.url} [${req.headers.get("user-agent") || ""}]`);
+    }
 
     // WebSocket upgrade
     const query = querystring.parse(url.search.slice(1));
@@ -108,6 +94,12 @@ const server = Bun.serve({
 
     // Root page - info
     if (url.pathname === "/") {
+      if (!config.enable_status_page) {
+        return new Response("Bunstr is running\n", {
+          headers: { "Content-Type": "text/plain" },
+        });
+      }
+
       const globalStat = bouncer.getStat("_global");
 
       let info: string = "Welcome to Bunstr. A fast Nostr bouncer written in Bun.\n\n";
@@ -172,7 +164,7 @@ const server = Bun.serve({
     if (url.pathname.includes("favicon") && favicon) {
       return new Response(favicon, {
         headers: {
-          "Content-Type": "image/" + (config.favicon?.split(".").pop() || "ico"),
+          "Content-Type": `image/${config.favicon?.split(".").pop() || "ico"}`,
         },
       });
     }
@@ -181,6 +173,7 @@ const server = Bun.serve({
     return new Response("Not found", { status: 404 });
   },
   websocket: {
+    maxPayloadLength: config.max_payload_bytes,
     open(ws: ServerWebSocket<WSData>) {
       const clientIp = ws.data?.ip || ws.remoteAddress;
       if (blockedIP.has(ws.remoteAddress) || (clientIp && blockedIP.has(clientIp))) {
@@ -195,7 +188,7 @@ const server = Bun.serve({
     close(ws: ServerWebSocket<WSData>, code, message: string) {
       bouncer.handleClose(ws, code, message);
     },
-    drain(ws: ServerWebSocket<WSData>) {
+    drain(_ws: ServerWebSocket<WSData>) {
       // Optional: handle backpressure
     },
   },

@@ -32,6 +32,12 @@ export interface Config {
   address: string;
   /** Port to listen on */
   port: number;
+  /** Trust reverse proxy headers (X-Forwarded-For, X-Real-IP, X-Forwarded-Proto, X-Forwarded-Host) */
+  trust_proxy: boolean;
+  /** Expose the plain-text status page on "/" */
+  enable_status_page: boolean;
+  /** Log client IP addresses and full request metadata to stdout */
+  log_client_ips: boolean;
   /** HTTPS / TLS options */
   https?: HTTPSOptions;
   /** Number of worker cluster threads */
@@ -51,6 +57,8 @@ export interface Config {
   cache_relays: string[];
   /** Remote load-balancer endpoints */
   loadbalancer: string[];
+  /** Allow ws:// and local/private relay URLs returned from remote load balancers */
+  allow_local_relays: boolean;
   /** Log verbose details about upstream relay connections */
   log_about_relays: boolean;
   /** Custom HTTP User-Agent for upstream requests */
@@ -63,12 +71,22 @@ export interface Config {
   perMessageDeflate: boolean;
   /** Delay in milliseconds before attempting upstream reconnect */
   reconnect_time: number;
+  /** Timeout in milliseconds for upstream WebSocket handshakes */
+  connect_timeout: number;
   /** Expiration window for rate-limiting upstream errors (ms) */
   upstream_ratelimit_expiration: number;
   /** Maximum incoming connections per IP (Infinity or -1 for unlimited) */
   max_conn_per_ip: number;
+  /** Maximum total concurrent clients in per_client mode (-1 for unlimited) */
+  max_total_clients: number;
   /** Maximum subscriptions per client session (-1 for unlimited) */
   max_client_subs: number;
+  /** Maximum filters allowed in a single REQ message */
+  max_filters_per_req: number;
+  /** Maximum incoming WebSocket message size in bytes */
+  max_payload_bytes: number;
+  /** Maximum incoming WebSocket messages per second per client */
+  max_messages_per_sec: number;
   /** Maximum event IDs stored in deduplication cache */
   max_known_events: number;
   /** Wait for EOSE signal from upstream before streaming */
@@ -93,8 +111,10 @@ export interface Config {
   blocked_publishers: string[];
   /** Blacklisted IP addresses or hostnames */
   blocked_hosts: string[];
-  /** Private keys map for server authentication (NIP-42) */
+  /** Private keys map for server authentication (NIP-42). Prefer BUNSTR_PRIVATE_KEYS env var. */
   private_keys: Record<string, string>;
+  /** Upstream relay URLs explicitly allowed to receive NIP-42 AUTH signatures */
+  auth_relays: string[];
 
   // --------------------------------------------------------------------------
   // 5. NIP-11 Metadata & Branding
@@ -109,14 +129,19 @@ export interface Config {
 // Config Initialization & Defaults
 // ============================================================================
 
+// WARNING: Config files are TypeScript modules loaded with dynamic import(), so
+// they execute arbitrary code. Only run config files you wrote or fully trust.
 // CLI `start` can inject a custom config file path via process.env.BUNSTR_CONFIG_PATH.
 const injectedConfigPath = process.env.BUNSTR_CONFIG_PATH;
 const injected = injectedConfigPath ? (await import(injectedConfigPath)).default : undefined;
 
 const defaultConfig: Config = {
   // 1. Server & Network
-  address: "0.0.0.0",
+  address: "127.0.0.1",
   port: process.env.PORT ? parseInt(process.env.PORT, 10) : 8080,
+  trust_proxy: false,
+  enable_status_page: false,
+  log_client_ips: false,
   https: {
     privKey: "",
     certificate: "",
@@ -130,34 +155,30 @@ const defaultConfig: Config = {
 
   // 2. Upstream Relays & Load Balancing
   relays: [
-    "wss://relay.mostr.pub",
     "wss://purplepag.es",
     "wss://nostr.bitcoiner.social",
-    "wss://no.str.cr",
-    "wss://cfrelay.haorendashutest.workers.dev",
-    "wss://relay.agilesolutionlabs.com",
-    "wss://nos.lol",
-    "wss://relay.damus.io",
     "wss://relay.snort.social",
     "wss://eden.nostr.land",
-    "wss://nostr.oxtr.dev",
-    "wss://nostr.mom",
-    "wss://relay.nostr.wirednet.jp",
-    "wss://search.nos.today",
-    "wss://search.nostrarchives.com",
-    "wss://relay.nostr.band",
+    "wss://relay.agilesolutionlabs.com",
+    "wss://nos.lol",
   ],
   cache_relays: [],
   loadbalancer: [],
+  allow_local_relays: false,
   log_about_relays: false,
   user_agent: "bunstr-bouncer/1.0",
 
   // 3. Performance & Session Tuning
   perMessageDeflate: true,
   reconnect_time: 5000,
+  connect_timeout: 10000,
   upstream_ratelimit_expiration: 10000,
   max_conn_per_ip: 50,
-  max_client_subs: -1,
+  max_total_clients: 100,
+  max_client_subs: 20,
+  max_filters_per_req: 10,
+  max_payload_bytes: 262144,
+  max_messages_per_sec: 30,
   max_known_events: 5000,
   wait_eose: true,
   pause_on_limit: false,
@@ -171,6 +192,7 @@ const defaultConfig: Config = {
   blocked_publishers: [],
   blocked_hosts: [],
   private_keys: {},
+  auth_relays: [],
 
   // 5. NIP-11 Metadata & Branding
   server_meta: {
@@ -184,13 +206,67 @@ const defaultConfig: Config = {
   favicon: "",
 };
 
-const config: Config = injected ?? defaultConfig;
+export function parsePrivateKeysEnv(raw: string | undefined): Record<string, string> {
+  if (!raw?.trim()) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new Error("BUNSTR_PRIVATE_KEYS must be a JSON object");
+    }
+    const result: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === "string") {
+        result[k] = v;
+      }
+    }
+    return result;
+  } catch (err) {
+    console.error("Invalid BUNSTR_PRIVATE_KEYS environment variable:", err);
+    return {};
+  }
+}
 
-// Compute dynamic NIP-11 server limitation values
-config.server_meta.limitation = {
-  auth_required: Boolean(config.loadbalancer?.length || config.authorized_keys?.length),
-  max_subscription: config.max_client_subs || Infinity,
-};
+export function computeLimitation(cfg: Config): NonNullable<ServerMeta["limitation"]> {
+  return {
+    auth_required: Boolean(
+      cfg.noscraper ||
+        cfg.loadbalancer?.length ||
+        cfg.authorized_keys?.length ||
+        Object.keys(cfg.private_keys || {}).length,
+    ),
+    max_subscription: cfg.max_client_subs > 0 ? cfg.max_client_subs : Infinity,
+  };
+}
+
+export function mergeConfig(userConfig?: Partial<Config>, envPrivateKeys?: string): Config {
+  const envKeys = parsePrivateKeysEnv(envPrivateKeys);
+  const baseHttps: HTTPSOptions = {
+    privKey: "",
+    certificate: "",
+    ticketKey: "",
+    passphrase: "",
+    dhParams: "",
+    ...defaultConfig.https,
+  };
+  const merged: Config = {
+    ...defaultConfig,
+    ...userConfig,
+    https: userConfig?.https ? { ...baseHttps, ...userConfig.https } : baseHttps,
+    server_meta: {
+      ...defaultConfig.server_meta,
+      ...userConfig?.server_meta,
+    },
+    private_keys: {
+      ...defaultConfig.private_keys,
+      ...userConfig?.private_keys,
+      ...envKeys,
+    },
+  };
+  merged.server_meta.limitation = computeLimitation(merged);
+  return merged;
+}
+
+const config: Config = mergeConfig(injected, process.env.BUNSTR_PRIVATE_KEYS);
 
 export { defaultConfig };
 export default config;
