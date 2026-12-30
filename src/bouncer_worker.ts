@@ -11,7 +11,7 @@ import {
   validateEvent,
   verifyEvent,
 } from "nostr-tools";
-import config from "./config";
+import config, { DEFAULT_MAX_KNOWN_EVENTS } from "./config";
 import { eoseThresholdMet } from "./eose";
 import nip42 from "./lib/nip42auth";
 import type { ClientConfig, MainToWorkerMessage, RelayStat } from "./types";
@@ -36,7 +36,6 @@ import { fetchLoadBalancerRelays, isPlainObject, isRelayAllowedForAuth } from ".
 declare var self: Worker;
 
 const PUBLISH_OK_TIMEOUT_MS = 10000;
-const DEFAULT_MAX_KNOWN_EVENTS = 5000;
 
 // Client sessions: maps client ID to their data
 const csess = new Map<string, ClientSession>();

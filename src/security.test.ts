@@ -92,6 +92,16 @@ describe("config defaults, merging, env secrets, and NIP-11", () => {
     const cfg = mergeConfig({ max_client_subs: -1, noscraper: false });
     expect(computeLimitation(cfg).max_subscription).toBe(Infinity);
   });
+
+  test("clamps eose_event_limit to the dedup cache size", () => {
+    const cfg = mergeConfig({ max_known_events: 100, eose_event_limit: 500 });
+    expect(cfg.eose_event_limit).toBe(100);
+  });
+
+  test("clamps eose_event_limit using the fallback cache size when max_known_events <= 0", () => {
+    const cfg = mergeConfig({ max_known_events: 0, eose_event_limit: 6000 });
+    expect(cfg.eose_event_limit).toBe(5000);
+  });
 });
 
 describe("NIP-42 auth()", () => {

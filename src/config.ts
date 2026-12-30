@@ -135,6 +135,8 @@ export interface Config {
 const injectedConfigPath = process.env.BUNSTR_CONFIG_PATH;
 const injected = injectedConfigPath ? (await import(injectedConfigPath)).default : undefined;
 
+export const DEFAULT_MAX_KNOWN_EVENTS = 5000;
+
 const defaultConfig: Config = {
   // 1. Server & Network
   address: "127.0.0.1",
@@ -262,6 +264,14 @@ export function mergeConfig(userConfig?: Partial<Config>, envPrivateKeys?: strin
       ...envKeys,
     },
   };
+  const effectiveMaxKnownEvents =
+    merged.max_known_events > 0 ? merged.max_known_events : DEFAULT_MAX_KNOWN_EVENTS;
+  if (merged.eose_event_limit > effectiveMaxKnownEvents) {
+    console.warn(
+      `eose_event_limit (${merged.eose_event_limit}) exceeds the event cache size (${effectiveMaxKnownEvents}); clamping to ${effectiveMaxKnownEvents}`,
+    );
+    merged.eose_event_limit = effectiveMaxKnownEvents;
+  }
   merged.server_meta.limitation = computeLimitation(merged);
   return merged;
 }
