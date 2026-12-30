@@ -1,3 +1,9 @@
+> **NOTICE**
+>
+> This project was written by an LLM (a Large Language Model). The developer will not say which one.
+>
+> The developer is not sponsored by any AI company, and this project is not affiliated with or endorsed by any of them.
+
 # Bunstr
 
 A fast Nostr bouncer written in Bun.
